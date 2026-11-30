@@ -105,14 +105,14 @@ extension AttributionServerManager: AttributionServerManagerProtocol {
     }
     
     public func setAdPartnersDataSharingEnabled(_ isEnabled: Bool) {
-        // Only a change is sent: a user who never disabled data sharing sends nothing,
-        // and `true` is sent only when sharing is enabled again.
+        // Send a request only when the value changes,
+        // so a user who never turned Do Not Sell on sends no Do Not Sell field.
         guard isAdPartnersDataSharingEnabled != isEnabled else { return }
         isAdPartnersDataSharingEnabled = isEnabled
         
-        // A CCPA update must not overwrite an explicit GDPR choice on the server.
-        guard adConsent == nil else { return }
-        let consentFields = AttributionConsentFields(isAdPartnersDataSharingEnabled: isEnabled)
+        // Each request carries the user's full consent, not only what changed:
+        // it replaces the saved value that is not delivered yet.
+        let consentFields = AttributionConsentFields(adConsent: adConsent, isDoNotSellEnabled: !isEnabled)
         sendConsent(consentFields)
     }
     
@@ -120,7 +120,10 @@ extension AttributionServerManager: AttributionServerManagerProtocol {
         adConsent = consent
         
         guard let consent else { return }
-        let consentFields = AttributionConsentFields(adConsent: consent)
+        // The server changes only the fields it receives,
+        // so a Do Not Sell "off" that is not delivered yet must stay in the request.
+        let doNotSell = isDoNotSellEnabled ?? udefWorker.getConsentData()?.doNotSellOrShare
+        let consentFields = AttributionConsentFields(adConsent: consent, isDoNotSellEnabled: doNotSell)
         sendConsent(consentFields)
     }
 }
@@ -212,8 +215,17 @@ open class AttributionServerManager {
     
     @MainActor
     fileprivate func getCurrentConsentFields() -> AttributionConsentFields? {
-        return AttributionConsentFields(adConsent: adConsent,
-                                        isAdPartnersDataSharingEnabled: isAdPartnersDataSharingEnabled)
+        // A user with neither a GDPR answer nor Do Not Sell on sends no consent.
+        if adConsent == nil, isDoNotSellEnabled == nil {
+            return nil
+        }
+        return AttributionConsentFields(adConsent: adConsent, isDoNotSellEnabled: isDoNotSellEnabled)
+    }
+    
+    /// `true` when Do Not Sell is on, `nil` when it is off.
+    /// `nil` adds no Do Not Sell field to the request.
+    fileprivate var isDoNotSellEnabled: Bool? {
+        return isAdPartnersDataSharingEnabled ? nil : true
     }
     
     fileprivate func sendConsent(_ consent: AttributionConsentFields) {
